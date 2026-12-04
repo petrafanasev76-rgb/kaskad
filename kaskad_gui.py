@@ -27,9 +27,19 @@ class KaskadApp:
         left = ttk.Frame(main)
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        ttk.Label(left, text="Текст (или криптограмма):").pack(anchor=tk.W)
-        self.text_input = tk.Text(left, height=5, wrap=tk.WORD, font=("Consolas", 11))
-        self.text_input.pack(fill=tk.X, pady=(2, 8))
+        ttk.Label(left, text="Текст (для шифрования):").pack(anchor=tk.W)
+        self.text_input = tk.Text(left, height=4, wrap=tk.WORD, font=("Consolas", 11))
+        self.text_input.pack(fill=tk.X, pady=(2, 4))
+
+        crypto_bar = ttk.Frame(left)
+        crypto_bar.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(crypto_bar,
+                  text="Криптограмма (вставьте сюда — для расшифровки):").pack(side=tk.LEFT)
+        ttk.Button(crypto_bar, text="↓ Перенести результат",
+                   command=self.result_to_crypto).pack(side=tk.RIGHT)
+        self.crypto_input = tk.Text(left, height=4, wrap=tk.WORD, font=("Consolas", 11),
+                                    background="#FFFBEF")
+        self.crypto_input.pack(fill=tk.X, pady=(2, 8))
 
         ttk.Label(left, text="Цепочка шифров (применяется сверху вниз):").pack(anchor=tk.W)
 
@@ -94,8 +104,54 @@ class KaskadApp:
         self.log_view.pack(fill=tk.BOTH, expand=True)
 
         self.update_key_hint()
+        self.add_context_menu(self.text_input)
+        self.add_context_menu(self.crypto_input)
+        self.add_context_menu(self.text_output)
         self.log("Добро пожаловать! Введите текст, соберите цепочку шифров и выберите режим.\n"
+                 "Шифруем текст из верхнего поля, расшифровываем криптограмму из нижнего.\n"
+                 "В любое поле можно вставить текст: Ctrl+V или правой кнопкой мыши.\n"
                  "«Демонстрация» показывает каждый шаг, «Готовый пример» — пример из проекта.")
+
+    # ----- вставка и копирование -----
+    def add_context_menu(self, widget):
+        """Правая кнопка мыши: Вставить / Копировать / Вырезать / Выделить всё."""
+        menu = tk.Menu(widget, tearoff=0)
+        menu.add_command(label="Вставить",
+                         command=lambda: self.paste_into(widget))
+        menu.add_command(label="Копировать",
+                         command=lambda: self.copy_selection(widget))
+        menu.add_command(label="Вырезать",
+                         command=lambda: self.cut_selection(widget))
+        menu.add_separator()
+        menu.add_command(label="Выделить всё",
+                         command=lambda: widget.tag_add("sel", "1.0", "end"))
+
+        def popup(event):
+            widget.focus_set()
+            menu.tk_popup(event.x_root, event.y_root)
+
+        widget.bind("<Button-3>", popup)
+        widget.bind("<Button-2>", popup)
+
+    def paste_into(self, widget):
+        try:
+            widget.insert(tk.INSERT, widget.clipboard_get())
+        except tk.TclError:
+            pass
+
+    def copy_selection(self, widget):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(widget.get(tk.SEL_FIRST, tk.LAST))
+        except tk.TclError:
+            pass
+
+    def cut_selection(self, widget):
+        self.copy_selection(widget)
+        try:
+            widget.delete(tk.SEL_FIRST, tk.LAST)
+        except tk.TclError:
+            pass
 
     # ----- служебные -----
     def update_key_hint(self):
@@ -122,6 +178,15 @@ class KaskadApp:
         self.root.clipboard_clear()
         self.root.clipboard_append(result)
         self.log("Результат скопирован в буфер обмена.")
+
+    def result_to_crypto(self):
+        """Переносит результат в поле криптограммы — сразу можно расшифровать."""
+        result = self.text_output.get("1.0", tk.END).rstrip("\n")
+        if not result:
+            return
+        self.crypto_input.delete("1.0", tk.END)
+        self.crypto_input.insert("1.0", result)
+        self.log("Результат перенесён в поле криптограммы — жмите «2. Расшифровать».")
 
     def show_error(self, err):
         messagebox.showerror("Ошибка", str(err), parent=self.root)
@@ -183,12 +248,19 @@ class KaskadApp:
         self.steps = []
         self.refresh_chain()
 
-    def prepare(self):
-        """Берёт текст и цепочку, проверяет ключи. Возвращает (текст, имена, ключи)."""
-        text = core.normalize_text(self.get_input_text())
+    def prepare(self, widget=None, fallback="КРИПТОГРАФИЯ"):
+        """Берёт текст из поля и цепочку, проверяет ключи.
+
+        Возвращает (текст, имена, ключи) или None, если поле пусто
+        и запасного текста нет.
+        """
+        widget = widget or self.text_input
+        text = core.normalize_text(widget.get("1.0", tk.END).rstrip("\n"))
         if not text:
-            text = core.normalize_text("КРИПТОГРАФИЯ")
-            self.log("Текст не введён — беру пример: КРИПТОГРАФИЯ")
+            if not fallback:
+                return None
+            text = core.normalize_text(fallback)
+            self.log("Поле пусто — беру пример: КРИПТОГРАФИЯ")
         names, keys = core.build_chain([n for n, _ in self.steps], [k for _, k in self.steps])
         return text, names, keys
 
@@ -209,8 +281,19 @@ class KaskadApp:
             self.show_error(err)
 
     def do_decrypt(self):
+        prepared = self.prepare(self.crypto_input, fallback=None)
+        if prepared is None:
+            messagebox.showinfo(
+                "Пусто",
+                "Вставьте криптограмму в нижнее поле\n"
+                "(Ctrl+V или правой кнопкой мыши),\n"
+                "соберите ту же цепочку шифров и ключи —\n"
+                "и нажмите «2. Расшифровать».",
+                parent=self.root)
+            self.log("Поле «Криптограмма» пусто — вставьте туда криптограмму.")
+            return
         try:
-            text, names, keys = self.prepare()
+            text, names, keys = prepared
             decoded, steps = core.decrypt_chain(text, names, keys)
             self.show_result(core.clean_padding(decoded, names))
             self.log("\n".join(steps))
@@ -239,6 +322,8 @@ class KaskadApp:
         data = core.run_example()
         self.text_input.delete("1.0", tk.END)
         self.text_input.insert("1.0", data["text"])
+        self.crypto_input.delete("1.0", tk.END)
+        self.crypto_input.insert("1.0", data["encoded"])
         self.steps = [[n, k] for n, k in zip(data["names"], data["keys"])]
         self.refresh_chain()
         self.show_result(data["encoded"])
